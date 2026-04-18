@@ -11,34 +11,42 @@ extern "C"
 #include <stdint.h>
 #include <malloc.h>
 #include <switch.h>
-#include <stdlib.h>
 
-#define PROT_READ 0b001
+#define PROT_READ  0b001
 #define PROT_WRITE 0b010
-#define PROT_EXEC 0b100
-#define MAP_PRIVATE 2
-#define MAP_FIXED 0x10
+#define PROT_EXEC  0b100
+#define MAP_PRIVATE   2
+#define MAP_FIXED     0x10
 #define MAP_ANONYMOUS 0x20
 
 #define MAP_FAILED ((void *)-1)
-void* ptr_rw = NULL;
+
+static void *ptr_rw                    = NULL;
+static VirtmemReservation *ptr_rw_resv = NULL;
 
 static inline void *mmap(void *addr, size_t len, int prot, int flags, int fd, off_t offset)
 {
     (void)fd;
     (void)offset;
 
-    size_t size = (len + 0xFFF) &~ 0xFFF;
-	ptr_rw = virtmemReserve(size);
+    size_t size = (len + 0xFFF) & ~0xFFF;
+
+    virtmemLock();
+    ptr_rw      = virtmemFindAslr(size, 0);
+    ptr_rw_resv = virtmemAddReservation(ptr_rw, size);
+    virtmemUnlock();
+
     if (R_SUCCEEDED(svcMapProcessMemory(ptr_rw, envGetOwnProcessHandle(), (u64)addr, size)))
-    {
         return ptr_rw;
-    }
-    else
-    {
-        printf("[NXJIT]: Jit failed!\n");
-        return (void*)-1;
-    }
+
+    virtmemLock();
+    virtmemRemoveReservation(ptr_rw_resv);
+    virtmemUnlock();
+    ptr_rw      = NULL;
+    ptr_rw_resv = NULL;
+
+    printf("[NXJIT]: mmap failed!\n");
+    return MAP_FAILED;
 }
 
 static inline int mprotect(void *addr, size_t len, int prot)
@@ -48,10 +56,16 @@ static inline int mprotect(void *addr, size_t len, int prot)
 
 static inline int munmap(void *addr, size_t len)
 {
-    size_t size = (len + 0xFFF) &~ 0xFFF;
+    size_t size = (len + 0xFFF) & ~0xFFF;
     svcUnmapProcessMemory(ptr_rw, envGetOwnProcessHandle(), (u64)addr, size);
-    printf("[NXJIT]: Jit closed\n");
-    
+
+    virtmemLock();
+    virtmemRemoveReservation(ptr_rw_resv);
+    virtmemUnlock();
+    ptr_rw      = NULL;
+    ptr_rw_resv = NULL;
+
+    printf("[NXJIT]: munmap done\n");
     return 0;
 }
 
